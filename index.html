@@ -239,29 +239,51 @@ function home(){
   <p class="note">US holdings are entered in dollars and converted at the live USD to PHP rate. Open an account and tap a holding to edit it. Data is saved in this browser only.</p>${tools()}`;
 }
 
-let tr = {}, trBusy = false;
+let tr = {}, trBusy = false, range = "1M";
+const RG = ["1D","1W","1M","3M","6M","YTD","1Y"];
+try { const v = localStorage.getItem("portfolio-range"); if (RG.includes(v)) range = v; } catch(e){}
+const trKey = k => range + "|" + k;
 async function loadTrends(){
-  const need = watchl.map(w => w.m + ":" + w.t).filter(k => !tr[k]);
+  const R = range, need = watchl.map(w => w.m + ":" + w.t).filter(k => !tr[R + "|" + k] || Date.now() - tr[R + "|" + k].at > 300000);
   if (!need.length || trBusy) return; trBusy = true;
   try {
-    const r = await fetch("/api/trends?t=" + encodeURIComponent(need.join(",")));
+    const r = await fetch("/api/trends?r=" + R + "&t=" + encodeURIComponent(need.join(",")));
     if (!r.ok) throw new Error("bad status");
-    const d = await r.json(); need.forEach(k => tr[k] = d[k] || {});
-  } catch(e){ need.forEach(k => tr[k] = {}); }
+    const d = await r.json(); need.forEach(k => tr[R + "|" + k] = {...(d[k] || {}), at:Date.now()});
+  } catch(e){ need.forEach(k => tr[R + "|" + k] = {at:Date.now()}); }
   trBusy = false;
   const el = document.activeElement; if (location.hash === "#watch" && (!el || el.tagName !== "INPUT")) render();
 }
-const spark = p => { if (!p || p.length < 2) return `<svg width="64" height="32" aria-hidden="true"></svg>`; const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= p[0]; const pts = p.map((v, i) => (i / (p.length - 1) * 62 + 1).toFixed(1) + "," + (30 - (v - lo) / ((hi - lo) || 1) * 28).toFixed(1)).join(" "); return `<svg width="64" height="32" viewBox="0 0 64 32" role="img" aria-label="1 month trend, ${up ? "up" : "down"}"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${pts}"/></svg>`; };
+const spark = (p, base) => { if (!p || p.length < 2) return `<svg width="64" height="32" aria-hidden="true"></svg>`; const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= (base || p[0]); const pts = p.map((v, i) => (i / (p.length - 1) * 62 + 1).toFixed(1) + "," + (30 - (v - lo) / ((hi - lo) || 1) * 28).toFixed(1)).join(" "); return `<svg width="64" height="32" viewBox="0 0 64 32" role="img" aria-label="${range} trend, ${up ? "up" : "down"}"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${pts}"/></svg>`; };
 const logo = w => `<div class="logo" style="position:relative;overflow:hidden">${esc(w.t.slice(0, 2))}${w.m === "US" ? `<img src="https://financialmodelingprep.com/image-stock/${encodeURIComponent(w.t)}.png" alt="" referrerpolicy="no-referrer" onerror="this.remove()" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:5px">` : ""}</div>`;
+let dKey = null;
+function drawDetail(){
+  let el = $("wsheet");
+  if (!el){ el = document.createElement("div"); el.id = "wsheet"; el.className = "sheet"; document.body.appendChild(el);
+    el.addEventListener("click", e => { const r = e.target.closest("[data-range]"); if (e.target === el || e.target.closest("#wClose")){ dKey = null; drawDetail(); } else if (r) setRange(r.dataset.range); }); }
+  if (!dKey || location.hash !== "#watch"){ dKey = null; el.classList.remove("open"); return; }
+  const [m, t] = dKey.split(":"), q = wq[dKey] || {}, x = tr[trKey(dKey)] || {}, p = x.points || [], base = x.base || p[0], cu = m === "US" ? "$" : "₱";
+  const ch = p.length && base ? (p[p.length - 1] / base - 1) * 100 : range === "1D" ? q.chg : null;
+  const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= base;
+  const chart = p.length > 1 ? `<svg viewBox="0 0 300 140" width="100%" role="img" aria-label="${esc(t)} ${range} price chart" style="overflow:visible"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${p.map((v, i) => (i / (p.length - 1) * 300).toFixed(1) + "," + (138 - (v - lo) / ((hi - lo) || 1) * 136).toFixed(1)).join(" ")}"/></svg>` : `<div class="empty">${x.at ? "No chart data for this stock." : "Loading chart…"}</div>`;
+  const stat = (l, v) => v ? `<div><div class="lbl">${l}</div><b>${l === "Volume" ? v.toLocaleString("en-US") : cu + px(v)}</b></div>` : "";
+  el.innerHTML = `<div class="in"><div class="full" style="display:flex;justify-content:space-between;gap:12px"><div><h3>${esc(t)}</h3><div class="lbl">${esc(x.name || (m === "US" ? "US market" : "PSE"))}</div></div><button class="btn soft" id="wClose">Close</button></div>
+    <div class="full"><span class="val">${q.price ? cu + num(q.price) : "–"}</span> ${ch != null ? pill(ch) : ""}</div>
+    <div class="full chips" style="gap:6px;margin:0">${RG.map(r => `<button class="chip ${r === range ? "on" : ""}" data-range="${r}" style="padding:8px 12px">${r}</button>`).join("")}</div>
+    <div class="full">${chart}</div>
+    ${p.length > 1 ? stat(range + " high (chart)", hi) + stat(range + " low (chart)", lo) : ""}${stat("Day high", x.dayHigh)}${stat("Day low", x.dayLow)}${stat("52-week high", x.yearHigh)}${stat("52-week low", x.yearLow)}${stat("Volume", x.volume)}</div>`;
+  el.classList.add("open");
+}
+const setRange = r => { range = r; try { localStorage.setItem("portfolio-range", r); } catch(e){} render(); };
 function watch(){
   loadTrends();
-  const rows = watchl.length ? watchl.map(w => { const k = w.m + ":" + w.t, q = wq[k] || {}, x = tr[k] || {}; return `<div class="hold"><div class="hrow" style="grid-template-columns:minmax(0,1fr) 64px 92px 32px">
-    <div class="who">${logo(w)}<div style="min-width:0"><div class="tk">${esc(w.t)}</div><div class="nm" style="white-space:normal">${esc(x.name || (w.m === "US" ? "US market" : "PSE"))}</div></div></div>
-    <div>${spark(x.points)}</div>
-    <div class="pl">${q.price ? (w.m === "US" ? "$" : "₱") + num(q.price) : "–"}<br>${q.chg != null ? pill(q.chg) : ""}</div>
+  const rows = watchl.length ? watchl.map(w => { const k = w.m + ":" + w.t, q = wq[k] || {}, x = tr[trKey(k)] || {}, p = x.points || [], base = x.base || p[0], ch = p.length && base ? (p[p.length - 1] / base - 1) * 100 : range === "1D" ? q.chg : null; return `<div class="hold"><div class="hrow" data-detail="${k}" tabindex="0" role="button" aria-label="${esc(w.t)} details" style="cursor:pointer;grid-template-columns:minmax(0,1fr) 64px 96px 24px;padding-right:8px">
+    <div class="who">${logo(w)}<div style="min-width:0"><div class="tk">${esc(w.t)}</div><div class="nm" style="white-space:normal;overflow-wrap:anywhere">${esc(x.name || (w.m === "US" ? "US market" : "PSE"))}</div></div></div>
+    <div>${spark(x.points, x.base)}</div>
+    <div class="pl" style="white-space:nowrap">${q.price ? (w.m === "US" ? "$" : "₱") + num(q.price) : "–"}<br>${ch != null ? pill(ch) : ""}</div>
     <button class="x" data-wdel="${k}" aria-label="Remove ${esc(w.t)}">✕</button></div></div>`; }).join("") : `<div class="empty">Follow stocks you don’t own yet. Try RCR on PSE or NVDA on US.</div>`;
   return `<div class="top"><h1>Watchlist</h1><button class="btn soft" data-refresh>↻ Refresh</button></div>${statusLine()}${tabs("watch")}
-  <div class="card" style="display:flex;gap:8px;margin:0 0 14px"><select id="wM" style="width:84px" aria-label="Market"><option>PH</option><option>US</option></select><input id="wT" placeholder="Ticker" aria-label="Ticker" style="text-transform:uppercase"><button class="btn" data-wadd>Add</button></div>${rows}`;
+  <div class="card" style="display:flex;gap:8px;margin:0 0 14px"><select id="wM" style="width:84px" aria-label="Market"><option>PH</option><option>US</option></select><input id="wT" placeholder="Ticker" aria-label="Ticker" style="text-transform:uppercase"><button class="btn" data-wadd>Add</button></div><div class="chips" style="gap:6px">${RG.map(r => `<button class="chip ${r === range ? "on" : ""}" data-range="${r}" aria-pressed="${r === range}" style="padding:8px 12px">${r}</button>`).join("")}</div>${rows}`;
 }
 
 function account(k){
@@ -320,7 +342,12 @@ function render(){
   const r = location.hash.slice(1), w = wide();
   $("app").className = w && r === "watch" ? "narrow" : "";
   $("app").innerHTML = w && r !== "watch" ? dash(r) : r === "watch" ? watch() : ["stock","fund","us"].includes(r) ? account(r) : home();
+  drawDetail();
 }
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && dKey){ dKey = null; drawDetail(); }
+  if ((e.key === "Enter" || e.key === " ") && e.target.dataset && e.target.dataset.detail){ e.preventDefault(); dKey = e.target.dataset.detail; drawDetail(); }
+});
 matchMedia("(min-width:1024px)").addEventListener("change", render);
 window.addEventListener("hashchange", () => { openId = null; render(); window.scrollTo(0, 0); });
 
@@ -373,6 +400,8 @@ async function refresh(manual){
 }
 document.addEventListener("click", e => {
   if (e.target.closest("[data-wadd]")){ const t = $("wT").value.trim().toUpperCase(), m = $("wM").value; if (/^[A-Z0-9.\-]{1,10}$/.test(t) && !watchl.some(w => w.t === t && w.m === m)){ watchl.push({t, m}); saveW(); render(); refresh(false); } }
+  const rg = e.target.closest("#app [data-range]"); if (rg) setRange(rg.dataset.range);
+  const dt = e.target.closest("[data-detail]"); if (dt && !e.target.closest("[data-wdel]")){ dKey = dt.dataset.detail; drawDetail(); }
   const x = e.target.closest("[data-wdel]"); if (x){ watchl = watchl.filter(w => w.m + ":" + w.t !== x.dataset.wdel); saveW(); render(); }
 });
 document.addEventListener("click", e => {
