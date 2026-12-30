@@ -239,8 +239,27 @@ function home(){
   <p class="note">US holdings are entered in dollars and converted at the live USD to PHP rate. Open an account and tap a holding to edit it. Data is saved in this browser only.</p>${tools()}`;
 }
 
+let tr = {}, trBusy = false;
+async function loadTrends(){
+  const need = watchl.map(w => w.m + ":" + w.t).filter(k => !tr[k]);
+  if (!need.length || trBusy) return; trBusy = true;
+  try {
+    const r = await fetch("/api/trends?t=" + encodeURIComponent(need.join(",")));
+    if (!r.ok) throw new Error("bad status");
+    const d = await r.json(); need.forEach(k => tr[k] = d[k] || {});
+  } catch(e){ need.forEach(k => tr[k] = {}); }
+  trBusy = false;
+  const el = document.activeElement; if (location.hash === "#watch" && (!el || el.tagName !== "INPUT")) render();
+}
+const spark = p => { if (!p || p.length < 2) return `<svg width="64" height="32" aria-hidden="true"></svg>`; const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= p[0]; const pts = p.map((v, i) => (i / (p.length - 1) * 62 + 1).toFixed(1) + "," + (30 - (v - lo) / ((hi - lo) || 1) * 28).toFixed(1)).join(" "); return `<svg width="64" height="32" viewBox="0 0 64 32" role="img" aria-label="1 month trend, ${up ? "up" : "down"}"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${pts}"/></svg>`; };
+const logo = w => `<div class="logo" style="position:relative;overflow:hidden">${esc(w.t.slice(0, 2))}${w.m === "US" ? `<img src="https://financialmodelingprep.com/image-stock/${encodeURIComponent(w.t)}.png" alt="" referrerpolicy="no-referrer" onerror="this.remove()" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:5px">` : ""}</div>`;
 function watch(){
-  const rows = watchl.length ? watchl.map(w => { const q = wq[w.m + ":" + w.t] || {}; return `<div class="hold"><div class="hrow" style="grid-template-columns:1.5fr 1fr 1fr 40px"><div class="who"><div class="logo">${esc(w.t.slice(0, 2))}</div><div><div class="tk">${esc(w.t)}</div><div class="nm">${w.m === "US" ? "US market" : "PSE"}</div></div></div><div class="mid">${q.price ? (w.m === "US" ? "$" : "₱") + num(q.price) : "–"}</div><div class="pl">${q.chg != null ? pill(q.chg) : ""}</div><button class="x" data-wdel="${w.m}:${w.t}" aria-label="Remove ${esc(w.t)}">✕</button></div></div>`; }).join("") : `<div class="empty">Follow stocks you don’t own yet. Try RCR on PSE or NVDA on US.</div>`;
+  loadTrends();
+  const rows = watchl.length ? watchl.map(w => { const k = w.m + ":" + w.t, q = wq[k] || {}, x = tr[k] || {}; return `<div class="hold"><div class="hrow" style="grid-template-columns:minmax(0,1fr) 64px 92px 32px">
+    <div class="who">${logo(w)}<div style="min-width:0"><div class="tk">${esc(w.t)}</div><div class="nm" style="white-space:normal">${esc(x.name || (w.m === "US" ? "US market" : "PSE"))}</div></div></div>
+    <div>${spark(x.points)}</div>
+    <div class="pl">${q.price ? (w.m === "US" ? "$" : "₱") + num(q.price) : "–"}<br>${q.chg != null ? pill(q.chg) : ""}</div>
+    <button class="x" data-wdel="${k}" aria-label="Remove ${esc(w.t)}">✕</button></div></div>`; }).join("") : `<div class="empty">Follow stocks you don’t own yet. Try RCR on PSE or NVDA on US.</div>`;
   return `<div class="top"><h1>Watchlist</h1><button class="btn soft" data-refresh>↻ Refresh</button></div>${statusLine()}${tabs("watch")}
   <div class="card" style="display:flex;gap:8px;margin:0 0 14px"><select id="wM" style="width:84px" aria-label="Market"><option>PH</option><option>US</option></select><input id="wT" placeholder="Ticker" aria-label="Ticker" style="text-transform:uppercase"><button class="btn" data-wadd>Add</button></div>${rows}`;
 }
@@ -249,7 +268,7 @@ function account(k){
   const list = items.filter(h => g(h) === k), t = sum(list), y = t.cost ? t.div / t.cost * 100 : 0;
   const rows = list.length ? list.map(h => { const c = calc(h); return `<div class="hold ${openId === h.id ? "open" : ""}">
     <button class="hrow" data-open="${h.id}" aria-expanded="${openId === h.id}">
-      <div class="who"><div class="logo">${esc(h.ticker.slice(0,2))}</div><div style="min-width:0"><div class="tk">${esc(h.ticker)}</div><div class="nm">${esc(h.name)}${h.kind === "fund" ? "" : staleTag(h)}</div>${fundDate(h) ? `<div class="nm ${stale(h) ? "warn" : ""}">${stale(h) ? "⚠ " : ""}${fundDate(h).replace("price ", "")}</div>` : ""}</div></div>
+      <div class="who"><div class="logo">${esc(h.ticker.slice(0,2))}</div><div style="min-width:0"><div class="tk">${esc(h.ticker)}</div><div class="nm">${esc(h.name)}${h.kind === "fund" ? "" : staleTag(h)}</div>${fundDate(h) ? `<div class="nm ${stale(h) ? "warn" : ""}" style="white-space:normal">${stale(h) ? "⚠ " : ""}${fundDate(h).replace("price ", "")}</div>` : ""}</div></div>
       <div class="mid">${cs(h)}${num(h.avg)}<small>${num(h.shares)}</small></div>
       <div class="pl ${c.pl >= 0 ? "up" : "down"}">${signed(c.pl)}<br>${pill(c.pct)}${h.mkt === "US" ? `<small class="lbl" style="display:block;font-size:12px;margin-top:2px">price ${signed(c.px)} · FX ${signed(c.cur)}</small>` : ""}</div>
       <span class="chev">⌄</span></button>
