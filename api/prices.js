@@ -5,7 +5,11 @@ const UA = {
   "Accept-Language": "en-US,en;q=0.9",
 };
 const UITF_URL = "https://uitf.com.ph/home/daily_navpu.php?bank_id=31"; // ATRAM daily NAVPU table
-const FUNDS = { ATRGTEC: "ATRAM Global Technology Feeder Fund (A PHP Unit Class)" }; // add more funds here
+const PHILEQUITY_URL = "https://www.philequity.net/ppse.php?mode=Snapshot"; // its side table lists every Philequity NAVPS
+const FUNDS = { // add more funds here
+  ATRGTEC: { src: "uitf", name: "ATRAM Global Technology Feeder Fund (A PHP Unit Class)" },
+  XPEIF: { src: "philequity", name: "Philequity PSE Index Fund" },
+};
 
 async function get(url) {
   const r = await fetch(url, { headers: UA, signal: AbortSignal.timeout(8000) });
@@ -63,9 +67,18 @@ async function stock(mkt, t) {
   try { return await yahoo(mkt, t); } catch (e) { errs.push("yahoo: " + e.message); }
   throw new Error(errs.join("; "));
 }
+async function philequity(name) {
+  const text = stripTags(await (await get(PHILEQUITY_URL)).text());
+  const p = text.match(new RegExp(name + "\\s+([\\d,]+\\.\\d{4})"));
+  const d = text.match(/([A-Z][a-z]+ \d{1,2}, \d{4})\s+Philequity Alpha One Fund/);
+  if (!p) throw new Error("fund price not found");
+  return { price: num(p[1]), asof: d ? d[1] : undefined, source: "philequity.net" };
+}
 async function fund(t) {
-  const name = FUNDS[t];
-  if (!name) throw new Error("no fund source set up for " + t + " (add it to FUNDS)");
+  const f = FUNDS[t];
+  if (!f) throw new Error("no fund source set up for " + t + " (add it to FUNDS)");
+  if (f.src === "philequity") return philequity(f.name);
+  const name = f.name;
   const html = await (await get(UITF_URL)).text();
   for (const row of html.split(/<\/tr>/i)) {
     const text = stripTags(row).trim();
