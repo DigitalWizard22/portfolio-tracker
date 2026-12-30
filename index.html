@@ -242,17 +242,27 @@ function home(){
 let tr = {}, trBusy = false, range = "1M";
 const RG = ["1D","1W","1M","3M","6M","YTD","1Y"];
 try { const v = localStorage.getItem("portfolio-range"); if (RG.includes(v)) range = v; } catch(e){}
-const trKey = k => range + "|" + k;
+const src = () => range === "1D" || range === "1W" ? range : "1Y"; // one year of history serves 1M to 1Y
 async function loadTrends(){
-  const R = range, need = watchl.map(w => w.m + ":" + w.t).filter(k => !tr[R + "|" + k] || Date.now() - tr[R + "|" + k].at > 300000);
+  const R = src(), need = watchl.map(w => w.m + ":" + w.t).filter(k => !tr[R + "|" + k] || Date.now() - tr[R + "|" + k].at > 300000);
   if (!need.length || trBusy) return; trBusy = true;
-  try {
-    const r = await fetch("/api/trends?r=" + R + "&t=" + encodeURIComponent(need.join(",")));
-    if (!r.ok) throw new Error("bad status");
-    const d = await r.json(); need.forEach(k => tr[R + "|" + k] = {...(d[k] || {}), at:Date.now()});
-  } catch(e){ need.forEach(k => tr[R + "|" + k] = {at:Date.now()}); }
+  await Promise.all(need.map(async k => { // one request per stock, so each result is cached on its own
+    let x = {};
+    try { const r = await fetch("/api/trends?r=" + R + "&t=" + encodeURIComponent(k)); if (r.ok) x = (await r.json())[k] || {}; } catch(e){}
+    tr[R + "|" + k] = {...x, at: x.points && x.points.length ? Date.now() : Date.now() - 240000}; // retry failures after a minute
+  }));
   trBusy = false;
   const el = document.activeElement; if (location.hash === "#watch" && (!el || el.tagName !== "INPUT")) render();
+}
+function view(k){ // cut the stored history down to the selected range
+  const x = tr[src() + "|" + k] || {}, p = x.points || [], days = (x.t || []).map(v => v.slice(0, 10));
+  if (!p.length) return x;
+  const last = days[days.length - 1], uniq = [...new Set(days)], d = new Date(last + "T12:00:00Z"), months = {"1M":1, "3M":3, "6M":6, "1Y":12}[range];
+  if (months) d.setUTCMonth(d.getUTCMonth() - months);
+  const cut = range === "1D" ? last : range === "1W" ? uniq[Math.max(0, uniq.length - 5)] : range === "YTD" ? last.slice(0, 4) + "-01-01" : d.toISOString().slice(0, 10);
+  const i = Math.max(0, days.findIndex(v => range === "1D" || range === "1W" || range === "YTD" ? v >= cut : v > cut));
+  const y = tr["1Y|" + k] || {};
+  return {...y, ...x, points:p.slice(i), base:p[i - 1] || p[i]};
 }
 const spark = (p, base) => { if (!p || p.length < 2) return `<svg width="64" height="32" aria-hidden="true"></svg>`; const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= (base || p[0]); const pts = p.map((v, i) => (i / (p.length - 1) * 62 + 1).toFixed(1) + "," + (30 - (v - lo) / ((hi - lo) || 1) * 28).toFixed(1)).join(" "); return `<svg width="64" height="32" viewBox="0 0 64 32" role="img" aria-label="${range} trend, ${up ? "up" : "down"}"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${pts}"/></svg>`; };
 const logo = w => `<div class="logo" style="position:relative;overflow:hidden">${esc(w.t.slice(0, 2))}${w.m === "US" ? `<img src="https://financialmodelingprep.com/image-stock/${encodeURIComponent(w.t)}.png" alt="" referrerpolicy="no-referrer" onerror="this.remove()" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:5px">` : ""}</div>`;
@@ -262,7 +272,7 @@ function drawDetail(){
   if (!el){ el = document.createElement("div"); el.id = "wsheet"; el.className = "sheet"; document.body.appendChild(el);
     el.addEventListener("click", e => { const r = e.target.closest("[data-range]"); if (e.target === el || e.target.closest("#wClose")){ dKey = null; drawDetail(); } else if (r) setRange(r.dataset.range); }); }
   if (!dKey || location.hash !== "#watch"){ dKey = null; el.classList.remove("open"); return; }
-  const [m, t] = dKey.split(":"), q = wq[dKey] || {}, x = tr[trKey(dKey)] || {}, p = x.points || [], base = x.base || p[0], cu = m === "US" ? "$" : "₱";
+  const [m, t] = dKey.split(":"), q = wq[dKey] || {}, x = view(dKey), p = x.points || [], base = x.base || p[0], cu = m === "US" ? "$" : "₱";
   const ch = p.length && base ? (p[p.length - 1] / base - 1) * 100 : range === "1D" ? q.chg : null;
   const lo = Math.min(...p), hi = Math.max(...p), up = p[p.length - 1] >= base;
   const chart = p.length > 1 ? `<svg viewBox="0 0 300 140" width="100%" role="img" aria-label="${esc(t)} ${range} price chart" style="overflow:visible"><polyline fill="none" stroke="var(--${up ? "up" : "down"})" stroke-width="2" stroke-linejoin="round" points="${p.map((v, i) => (i / (p.length - 1) * 300).toFixed(1) + "," + (138 - (v - lo) / ((hi - lo) || 1) * 136).toFixed(1)).join(" ")}"/></svg>` : `<div class="empty">${x.at ? "No chart data for this stock." : "Loading chart…"}</div>`;
@@ -277,7 +287,7 @@ function drawDetail(){
 const setRange = r => { range = r; try { localStorage.setItem("portfolio-range", r); } catch(e){} render(); };
 function watch(){
   loadTrends();
-  const rows = watchl.length ? watchl.map(w => { const k = w.m + ":" + w.t, q = wq[k] || {}, x = tr[trKey(k)] || {}, p = x.points || [], base = x.base || p[0], ch = p.length && base ? (p[p.length - 1] / base - 1) * 100 : range === "1D" ? q.chg : null; return `<div class="hold"><div class="hrow" data-detail="${k}" tabindex="0" role="button" aria-label="${esc(w.t)} details" style="cursor:pointer;grid-template-columns:minmax(0,1fr) 64px 96px 24px;padding-right:8px">
+  const rows = watchl.length ? watchl.map(w => { const k = w.m + ":" + w.t, q = wq[k] || {}, x = view(k), p = x.points || [], base = x.base || p[0], ch = p.length && base ? (p[p.length - 1] / base - 1) * 100 : range === "1D" ? q.chg : null; return `<div class="hold"><div class="hrow" data-detail="${k}" tabindex="0" role="button" aria-label="${esc(w.t)} details" style="cursor:pointer;grid-template-columns:minmax(0,1fr) 64px 96px 24px;padding-right:8px">
     <div class="who">${logo(w)}<div style="min-width:0"><div class="tk">${esc(w.t)}</div><div class="nm" style="white-space:normal;overflow-wrap:anywhere">${esc(x.name || (w.m === "US" ? "US market" : "PSE"))}</div></div></div>
     <div>${spark(x.points, x.base)}</div>
     <div class="pl" style="white-space:nowrap">${q.price ? (w.m === "US" ? "$" : "₱") + num(q.price) : "–"}<br>${ch != null ? pill(ch) : ""}</div>
